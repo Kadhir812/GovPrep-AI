@@ -1,0 +1,123 @@
+When a user asks a study question, it runs through StudyAgentPipeline.run() (backend/agents/study/study_agent_pipeline.py):
+
+Query Processing — QueryProcessor.process(question) → ProcessedQuery (normalized query + keywords)
+File: backend/rag/query_processing/query_processor.py
+
+Intent Detection (runs in parallel, off the raw question) — IntentClassifier.classify(question) → Intent (explain/compare/example/summarize)
+File: backend/agents/study/intent/ (+ domain/entities/intent.py)
+
+Agentic RAG retrieval — AgenticRagRetrieval.run(processed_query) → RagRetrievalResult{retrieved_chunks, citations}
+File: backend/agents/study/retrieval/agentic_rag.py
+Internally delegates to RagRetrievalService (backend/services/knowledge_base/rag_retrieval_service.py), which itself does:
+
+embed_query() — OpenAIEmbeddingService.embed_query(text) → query vector
+File: backend/rag/embeddings/openai_embedding_service.py
+
+Hybrid retrieval — HybridRetriever (vector + BM25 keyword) → candidate ScoredChunk list
+File: backend/rag/retrieval/hybrid_retriever.py (via hybrid-retrieval.md)
+
+Reranking — BM25Reranker.rerank(query, chunks, top_k=5) → top 5 ScoredChunk
+File: backend/rag/retrieval/bm25_reranker.py
+
+Citations — CitationGenerator.generate(chunks, document_names) → SourceCitation list
+File: backend/rag/citations/citation_generator.py
+
+Prompt Builder — StudyPromptBuilder.build(question, intent, chunks) → BuiltPrompt (grounding instructions + intent-specific phrasing)
+File: backend/agents/study/prompting/
+
+Answer Generation — StudyAnswerGenerator.generate(prompt) → GeneratedAnswer, delegating to OpenAIAnswerGenerator
+Files: backend/agents/study/generation/study_answer_generator.py, backend/rag/generation/openai_answer_generator.py (per answer-generator.md)
+
+Response Formatting — StudyResponseFormatter.format(generated_answer, retrieval_result) → StudyAgentResponse{answer, citations, related_topics, retrieved_chunks, confidence_score}
+File: backend/agents/study/formatting/study_response_formatter.py
+
+
+
+
+Exposed via POST /api/v1/study/query (backend/api/v1/routes/study.py), no auth required. If no chunks are retrieved or the model judges evidence insufficient, it short-circuits to a fixed "I couldn't find enough evidence." string without spending an extra API call.like rag workflow give me for planner,study,recall,test with file nameThought processThought processPlanner — PlannerPipeline.run(user_id, exam_date, daily_hours, subjects, start_date)
+File: backend/agents/planner/planner_pipeline.py
+
+Validate Input — PlanInputValidator.validate(exam_date, daily_hours, subjects) → StudyPlanInput
+File: backend/agents/planner/validation/plan_input_validator.py
+
+Generate Plan — StudyPlanGenerator.generate(plan_input, start_date) → GeneratedStudyPlan{daily_schedule, weekly_milestones, monthly_milestones} (pure arithmetic, no LLM)
+File: backend/agents/planner/planning/study_plan_generator.py
+
+Save Draft — PlannerService.create_plan(user_id, plan_input, start_date) → persists study_plans/daily_plans/weekly_plans/monthly_plans/plan_status rows in one transaction, returns SavedStudyPlan{plan, schedule}
+File: backend/agents/planner/planner_service.py
+
+Repos: backend/repositories/postgres/{study_plan,daily_plan,weekly_plan,monthly_plan,plan_status}_repository.py
+Return Draft — SavedStudyPlan, plan.status == "draft"
+
+Separately, ApprovalService.approve/reject/regenerate(plan_id) drives the lifecycle (draft → active/rejected).
+File: backend/agents/planner/approval_service.py
+
+
+Approve:
+API: POST /api/v1/plans (+ approve/reject/regenerate) — backend/api/v1/routes/plans.py
+Graph: build_planner_graph() — START → planner_service → approval_check → calendar_sync → END
+File: backend/graphs/planner_graph.py
+
+Study — StudyAgentPipeline.run(question)
+File: backend/agents/study/study_agent_pipeline.py
+
+Query Processing — QueryProcessor.process(question) → ProcessedQuery
+File: backend/rag/query_processing/query_processor.py
+
+Intent Detection (parallel, off raw question) — IntentClassifier.classify(question) → Intent
+File: backend/agents/study/intent/
+
+Agentic RAG — AgenticRagRetrieval.run(processed_query) → RagRetrievalResult{retrieved_chunks, citations}
+File: backend/agents/study/retrieval/agentic_rag.py
+(internally: RagRetrievalService → embed_query → HybridRetriever → BM25Reranker → CitationGenerator)
+File: backend/services/knowledge_base/rag_retrieval_service.py
+Prompt Builder — StudyPromptBuilder.build(question, intent, chunks) → BuiltPrompt
+File: backend/agents/study/prompting/
+Answer Generation — StudyAnswerGenerator.generate(prompt) → GeneratedAnswer
+File: backend/agents/study/generation/study_answer_generator.py
+Response Formatting — StudyResponseFormatter.format(answer, retrieval_result) → StudyAgentResponse
+File: backend/agents/study/formatting/study_response_formatter.py
+
+API: POST /api/v1/study/query (no auth) — backend/api/v1/routes/study.py
+Graph: build_study_graph() — START → study_service → END
+File: backend/graphs/study_graph.py
+
+Recall — RecallPipeline.run(user_id, topic_id, reference_date=today)
+File: backend/agents/recall/recall_pipeline.py
+
+Load Data + Calculate Trend + Calculate Next Revision — RecallService.recommend() (internally runs ForgettingTrendService + RecallIntervalCalculator)
+Files: backend/services/recall/recall_service.py, backend/services/recall/forgetting_trend_service.py, backend/services/recall/recall_interval_calculator.py
+Save Schedule — IRecallScheduleRepository.create/.update(...) — upserts recall_schedule row (next_revision, accuracy, last_revision, last_studied, confidence) in one IUnitOfWork transaction
+File: backend/repositories/postgres/recall_schedule_repository.py
+Return Result — RecallPipelineResult{recommendation, schedule}
+File: backend/domain/entities/recall_pipeline_result.py
+
+Also composed by RecallCalendarSyncService (creates/updates a Google Calendar event after every run).
+File: backend/services/recall/recall_calendar_sync_service.py
+API: POST /api/v1/recall/generate, POST /api/v1/recall/revisions — backend/api/v1/routes/recall.py
+Graph: build_recall_graph() — START → recall_service → progress_update → calendar_sync → END
+File: backend/graphs/recall_graph.py
+
+Test — two-phase, TestPipeline (not a single run())
+File: backend/agents/testmc/test_pipeline.py
+Generate: pipeline.generate_test(chapter, subject, difficulty, question_count)
+
+Query Processing → RAG retrieval — same IRagRetrievalPipeline/RagRetrievalService as Study, over "{subject}: {chapter}"
+File: backend/services/knowledge_base/rag_retrieval_service.py
+MCQ generation — TestGeneratorService.generate(...) → OpenAIMcqGenerator (structured outputs) → GeneratedTest
+File: backend/agents/testmc/generation/ (test_generator_service.py, openai_mcq_generator.py)
+Store — tests + questions rows, one transaction
+Repos: backend/repositories/postgres/{test,question}_repository.py
+
+Submit: pipeline.submit(test_id, user_id, student_answers)
+
+Grade — EvaluationService.evaluate(...) → EvaluationResult (deterministic, no LLM, strip().casefold() match)
+File: backend/agents/testmc/evaluation/evaluation_service.py
+Store — test_attempts + answers + scores, one transaction
+Repos: backend/repositories/postgres/{test_attempt,answer,score}_repository.py
+Analytics — AnalyticsService.get_analytics(attempt_id) → AnalyticsResult{weak_topics, strong_topics, difficulty_breakdown}
+File: backend/agents/testmc/analytics/analytics_service.py
+
+API: POST /api/v1/tests, POST /api/v1/tests/{id}/submit, GET .../result, GET .../analytics — backend/api/v1/routes/tests.py
+Graph: build_test_graph() — START → generate_test → evaluate → progress_update → END
+File: backend/graphs/test_graph.py

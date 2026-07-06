@@ -1,0 +1,20 @@
+python -m uvicorn main:app --reload --port 8000
+
+cloudflared tunnel --url http://localhost:5173
+
+
+list dbs
+\l
+
+connect db:
+\c app_db
+
+list tables:
+\dt
+
+"What is FR according to the constitution?"	Abbreviation expansion: FR → "Fundamental Rights"
+2	"Compare FR and DPSP."	Two abbreviations expanded at once + COMPARE intent
+3	" What is Politics? \n" (extra spaces/newlines, as typed)	collapse_whitespace — trims and squashes runs of whitespace into one space
+4	"WHAT IS THE SCOPE OF POLITICAL SCIENCE?"	Lowercasing (case-insensitive normalization)
+5	"fr and dpsp are discussed in which unit?"	Abbreviation expansion still fires even when the query is already lowercase (word-boundary match, not case-dependent)
+Heads-up on grounding: I checked — your ingested document only substantively covers Unit 1

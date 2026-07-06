@@ -1,0 +1,12 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: fastapi
+    metrics_path: /metrics
+    static_configs:
+      # Backend runs on the host (uvicorn main:app, port 8000 - see
+      # docs/backend-live-verification.md), not as a compose service, so
+      # Prometheus reaches it via the host-gateway alias below rather than
+      # a service name.
+      - targets: ["host.docker.internal:8000"]

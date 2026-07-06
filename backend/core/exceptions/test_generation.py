@@ -1,0 +1,2 @@
+class TestGenerationError(Exception):
+    pass
