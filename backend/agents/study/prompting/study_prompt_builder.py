@@ -9,11 +9,15 @@ from rag.prompting.citation_formatter import build_citation_label
 
 class StudyPromptBuilder(IStudyPromptBuilder):
     """Builds a structured (system_prompt, user_prompt, citations) prompt for
-    the Study Agent, tailored to the detected intent (Explain/Compare/
-    Example/Summarize, see agents/study/intent/). Makes no LLM call - same
-    scope as rag/prompting/prompt_builder.py's PromptBuilder, this only
-    assembles text; a later, not-yet-built Study Agent step is responsible
-    for actually calling a model with the result."""
+    the Study Agent, tailored to the detected intent - Explain/Compare/
+    Example/Summarize plus the study-mode intents Simplify/Key Points/Short
+    Notes/Revision Notes (see agents/study/intent/, docs/study-modes.md).
+    Adding a new intent never changes this class - INTENT_INSTRUCTIONS is a
+    plain dict lookup keyed by Intent, so a new enum member only needs a new
+    entry there. Makes no LLM call - same scope as
+    rag/prompting/prompt_builder.py's PromptBuilder, this only assembles
+    text; a later, not-yet-built Study Agent step is responsible for
+    actually calling a model with the result."""
 
     def __init__(self, intent_instructions: dict[Intent, str] | None = None) -> None:
         self._intent_instructions = intent_instructions if intent_instructions is not None else INTENT_INSTRUCTIONS

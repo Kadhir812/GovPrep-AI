@@ -15,11 +15,15 @@ def _prediction(intent: Intent, confidence: float) -> IntentPrediction:
 
 
 class TestIntentMappedToConcept:
-    """Requirement 4: EXPLAIN/COMPARE/EXAMPLE/SUMMARIZE (with real matched
-    evidence) all map to content_type=concept when no glossary/exercise
-    signal is present."""
+    """Requirement 4: every intent (with real matched evidence) maps to
+    content_type=concept/table when no glossary/exercise signal is present -
+    including the Phase 2 Module 1 study-mode intents (Simplify/Key Points/
+    Short Notes/Revision Notes). This is the retrieval-preservation proof:
+    a study mode only changes prompt phrasing (see templates.py), never
+    which chunks get retrieved - parametrizing over every Intent member
+    (not just the original four) is what actually proves that."""
 
-    @pytest.mark.parametrize("intent", [Intent.EXPLAIN, Intent.COMPARE, Intent.EXAMPLE, Intent.SUMMARIZE])
+    @pytest.mark.parametrize("intent", list(Intent))
     def test_maps_to_concept(self, intent: Intent):
         builder = FilterBuilder()
         query = _query("what are fundamental rights")
@@ -27,6 +31,27 @@ class TestIntentMappedToConcept:
         result = builder.build(query, _prediction(intent, confidence=1.0))
 
         assert result == MetadataFilter(is_in={"content_type": ("concept", "table")})
+
+    def test_every_study_mode_produces_the_identical_filter_as_explain(self):
+        """Explicit side-by-side proof, not just "same shape" - the actual
+        MetadataFilter object every study mode builds is byte-identical to
+        what EXPLAIN builds for the same query, for every book/subject
+        scoping combination."""
+        builder = FilterBuilder()
+        query = _query("what are fundamental rights")
+        baseline = builder.build(query, _prediction(Intent.EXPLAIN, confidence=1.0))
+
+        for intent in (Intent.SIMPLIFY, Intent.KEY_POINTS, Intent.SHORT_NOTES, Intent.REVISION_NOTES):
+            assert builder.build(query, _prediction(intent, confidence=1.0)) == baseline
+
+        scoped_baseline = builder.build(
+            query, _prediction(Intent.EXPLAIN, confidence=1.0), document_ids=("doc-a",), subjects=("history",)
+        )
+        for intent in (Intent.SIMPLIFY, Intent.KEY_POINTS, Intent.SHORT_NOTES, Intent.REVISION_NOTES):
+            scoped = builder.build(
+                query, _prediction(intent, confidence=1.0), document_ids=("doc-a",), subjects=("history",)
+            )
+            assert scoped == scoped_baseline
 
 
 class TestGlossaryDetection:

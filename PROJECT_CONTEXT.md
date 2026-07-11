@@ -16,6 +16,17 @@
 > `docs/hybrid-retrieval.md`, `docs/retrieval-reranker.md`, and `docs/citation-generator.md` were
 > updated in place.
 
+## Session delta 2026-07-11 (Study Modes)
+
+Phase 2 Module 1 shipped: `Intent` extended 4 → 8 members, adding the 7 required study modes
+(Explain/Simplify/Compare/Examples/Key Points/Short Notes/Revision Notes; `Summarize` kept as an
+8th non-required intent) purely via new keyword rules (`keyword_rules.py`) + new
+`INTENT_INSTRUCTIONS` entries (`templates.py`) — zero changes to `StudyAgentPipeline`,
+`AgenticRagRetrieval`, `FilterBuilder`, routes, schemas, or the graph layer, since none of them
+branch on the specific intent value. Full design + the one real keyword-collision bug found and
+fixed (`"notes on"` substring-colliding with `"revision notes on X"`) in
+[docs/study-modes.md](docs/study-modes.md). Backend test count: 364 (was 323).
+
 ## Session delta 2026-07-10 (read this before the sections below)
 
 A full ingestion/retrieval upgrade shipped after most of this file was written — summary with

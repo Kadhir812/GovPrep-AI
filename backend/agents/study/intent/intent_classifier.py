@@ -24,9 +24,10 @@ class IntentClassifier(IIntentClassifier):
     weight across all intents, in (0.0, 1.0]. Falls back to Intent.EXPLAIN
     with confidence 0.0 when nothing matches at all, since an unrecognized
     study question is still most often asking for an explanation. Ties are
-    broken by the same Compare -> Example -> Summarize -> Explain priority
-    order the rule dict is defined in, preserving the classifier's original
-    first-match-wins behavior for the equally-weighted, single-keyword case."""
+    broken by DEFAULT_INTENT_RULES's own dict order (every other intent is
+    listed before Explain, which stays last as the generic fallback),
+    preserving the classifier's original first-match-wins behavior for the
+    equally-weighted, single-keyword case."""
 
     def __init__(self, intent_rules: dict[Intent, tuple[IntentRule, ...]] | None = None) -> None:
         rules = intent_rules if intent_rules is not None else DEFAULT_INTENT_RULES

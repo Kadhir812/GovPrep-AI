@@ -7,6 +7,13 @@ class Intent(str, Enum):
     COMPARE = "compare"
     EXAMPLE = "example"
     SUMMARIZE = "summarize"
+    # Study modes (Phase 2 Module 1, docs/study-modes.md): response-style
+    # intents added alongside the four above - same weighted keyword-rule
+    # engine, same FilterBuilder/prompt-routing mechanism, no new code path.
+    SIMPLIFY = "simplify"
+    KEY_POINTS = "key_points"
+    SHORT_NOTES = "short_notes"
+    REVISION_NOTES = "revision_notes"
 
 
 @dataclass(frozen=True)

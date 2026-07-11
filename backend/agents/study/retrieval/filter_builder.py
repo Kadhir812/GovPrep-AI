@@ -109,10 +109,16 @@ class FilterBuilder(IFilterBuilder):
             # The user's explicit book/subject selection still applies, though.
             return MetadataFilter(is_in=explicit_scope) if explicit_scope else None
 
-        # EXPLAIN, COMPARE, EXAMPLE, and SUMMARIZE all currently map to the
-        # same conceptual bucket - one shared branch instead of a 4-way
-        # switch. Expressed as is_in so table chunks participate exactly
-        # like paragraph (concept) chunks; glossary/exercise stay excluded.
+        # Every remaining intent (EXPLAIN, COMPARE, EXAMPLE, SUMMARIZE, and
+        # the study-mode intents SIMPLIFY/KEY_POINTS/SHORT_NOTES/
+        # REVISION_NOTES - see domain/entities/intent.py) maps to the same
+        # conceptual bucket - one shared branch, not a per-intent switch,
+        # because content_type routing is a query-content question
+        # ("does this ask for a definition, an exercise, ...?"), while a
+        # study mode only changes the answer's phrasing/shape, never what
+        # kind of chunk it should be grounded in. Expressed as is_in so
+        # table chunks participate exactly like paragraph (concept) chunks;
+        # glossary/exercise stay excluded.
         return MetadataFilter(
             is_in={"content_type": (_CONCEPT_CONTENT_TYPE, _TABLE_CONTENT_TYPE), **explicit_scope}
         )

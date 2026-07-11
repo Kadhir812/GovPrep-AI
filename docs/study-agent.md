@@ -58,33 +58,41 @@ scores every intent by summing the weight of every matching keyword/phrase rule 
 constructor-injectable, same pluggable-default pattern as `DEFAULT_ABBREVIATIONS`
 ([query-processing.md](query-processing.md))) — so a query can accumulate evidence for more than
 one intent instead of stopping at the first hit. The highest-scoring intent wins; `confidence` is
-that intent's share of the total matched weight, `0.0` when nothing matched at all. Ties (e.g. equal
-single-keyword hits) are broken by the rule dict's own order — **Compare → Example → Summarize →
-Explain** — preserving the original first-match-wins behavior for that case: "Compare X and give an
+that intent's share of the total matched weight, `0.0` when nothing matched at all. Ties are broken
+by the rule dict's own order — every intent before `Explain`, which stays last as the generic
+fallback — preserving the original first-match-wins behavior for that case: "Compare X and give an
 example of Y" still resolves to `COMPARE`. No match falls back to `EXPLAIN` with `confidence=0.0`
 (an unrecognized study question is still most often asking for an explanation).
 `classify(query) -> Intent` still exists, now a one-line wrapper around
 `classify_with_confidence(query).intent`, so existing callers are unaffected.
 
-Vocabulary added beyond the original nine-query verification set: `differentiate` (Compare),
-`enumerate`/`outline` (Summarize), `characteristics` (Explain). `list` was deliberately added to
-Summarize at **half weight** (`IntentRule("list", weight=0.5)`) rather than full weight — this
-textbook series uses "list" as core Political Science subject matter (Union List/State List/
-Concurrent List, see [query-processing.md](query-processing.md)'s stopword exception for the same
-word), so an unweighted match would wrongly out-vote a stronger single signal like `what is`.
-Verified against the original nine-query set plus the tie-break case, the list/List collision, and
-the new vocabulary.
+**Phase 2 Module 1 (2026-07-11)** extended `Intent` from 4 to 8 members, adding the 7 required
+study modes (Explain/Simplify/Compare/Examples/Key Points/Short Notes/Revision Notes; `Summarize`
+remains as an 8th, non-required, still-functional intent) — full design, keyword table, and the
+one real keyword-collision bug found and fixed during testing in
+[study-modes.md](study-modes.md). `enumerate`/`outline`/`key points` moved from `Summarize` to the
+new `Key Points` intent; `in brief` moved to `Short Notes` — `Summarize` keeps
+summarize/summarise/summary/overview/recap/"in short"/list(0.5, unchanged for the reason below).
+`list` was deliberately added at **half weight** (`IntentRule("list", weight=0.5)`) rather than
+full weight — this textbook series uses "list" as core Political Science subject matter (Union
+List/State List/Concurrent List, see [query-processing.md](query-processing.md)'s stopword
+exception for the same word), so an unweighted match would wrongly out-vote a stronger single
+signal like `what is`.
 
 ## Filter builder
 
-`IFilterBuilder.build(processed_query, intent_prediction) -> MetadataFilter | None` — deterministic,
-rule-based, no LLM (see [metadata-filtering.md](metadata-filtering.md) for the full design).
-`FilterBuilder` is the only place in the codebase allowed to construct a `MetadataFilter`;
-`AgenticRagRetrieval` depends on the interface, never builds one itself. Checks glossary/exercise
-keyword triggers against the query text first (independent of intent), then falls back to the
-intent-based `content_type=concept` mapping for Explain/Compare/Example/Summarize, returning `None`
-when `intent_prediction.confidence <= 0.0` (no lexical evidence at all — narrowing to "concept"
-would risk hiding a valid glossary/exercise answer for a query the classifier couldn't read at all).
+`IFilterBuilder.build(processed_query, intent_prediction, document_ids=None, subjects=None) ->
+MetadataFilter | None` — deterministic, rule-based, no LLM (see
+[metadata-filtering.md](metadata-filtering.md) for the full design). `FilterBuilder` is the only
+place in the codebase allowed to construct a `MetadataFilter`; `AgenticRagRetrieval` depends on the
+interface, never builds one itself. Checks glossary/exercise keyword triggers against the query
+text first (independent of intent), then falls back to the same `content_type IN (concept, table)`
+mapping for **every** remaining intent — this branch was never keyed on which intent won, only on
+whether glossary/exercise fired and whether confidence is nonzero, which is exactly why adding the
+4 new study-mode intents (Phase 2 Module 1) required zero changes here; verified explicitly by
+`test_filter_builder.py` parametrizing over the full `Intent` enum. Returns `None` when
+`intent_prediction.confidence <= 0.0` (no lexical evidence at all — narrowing to "concept" would
+risk hiding a valid glossary/exercise answer for a query the classifier couldn't read at all).
 Toggled off entirely via `retrieval_metadata_filtering_enabled=False`
 (`RETRIEVAL_METADATA_FILTERING_ENABLED` env var), which swaps in `NullFilterBuilder` (always
 returns `None`) instead — the Study Agent is the only caller with a filter builder to toggle; the
@@ -129,12 +137,17 @@ intent-awareness and the Study Agent's grounding contract:
 - If context is insufficient, the model is instructed to respond with **exactly**
   `INSUFFICIENT_EVIDENCE_NOTICE` — the literal string `"I couldn't find enough evidence."` —
   and nothing else.
-- `INTENT_INSTRUCTIONS[intent]` is layered on top: distinct phrasing per intent. `EXPLAIN` no
-  longer says "in your own words" (it directly conflicted with the textbook-wording rule above) —
-  now "staying close to the textbook's own wording for key terms and definitions." `SUMMARIZE`
-  now also says "without omitting a definition the context explicitly gives," so brevity can't
-  come at the cost of dropping one. `COMPARE`/`EXAMPLE` unchanged. Injectable per book/subject/tone
-  via the constructor.
+- `INTENT_INSTRUCTIONS[intent]` is layered on top: distinct phrasing per intent, one dict entry
+  each — this is the entire routing mechanism, and the entire reason adding a new study mode
+  never touches `StudyPromptBuilder` itself. `EXPLAIN` no longer says "in your own words" (it
+  directly conflicted with the textbook-wording rule above) — now "staying close to the
+  textbook's own wording for key terms and definitions." `SUMMARIZE` says "without omitting a
+  definition the context explicitly gives," so brevity can't come at the cost of dropping one.
+  `COMPARE`/`EXAMPLE` unchanged. The 4 study-mode intents added in Phase 2 Module 1 (Simplify/Key
+  Points/Short Notes/Revision Notes) each get their own instruction shaping the response's
+  format/register while inheriting `GROUNDING_INSTRUCTIONS` unchanged — full instructions and the
+  live-verified proof they produce recognizably different, still-grounded, still-cited output per
+  mode in [study-modes.md](study-modes.md). Injectable per book/subject/tone via the constructor.
 
 Empty `chunks` renders a `NO_CONTEXT_PLACEHOLDER` context block and `citations == ()` — which is
 also what triggers the answer generator's deterministic short-circuit below.
