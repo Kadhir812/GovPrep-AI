@@ -11,6 +11,11 @@ alembic==1.14.0
 python-multipart==0.0.20
 pypdf==5.1.0
 pymupdf==1.28.0
+# Table-aware ingestion (docs/table-ingestion.md): docling is the primary
+# table extractor, camelot the digital-PDF fallback. Both imports are guarded -
+# a deployment without them still ingests, just without dedicated table chunks.
+docling
+camelot-py[base]
 langdetect==1.0.9
 openai>=2.0,<3.0
 chromadb==0.5.23
@@ -23,3 +28,5 @@ groq==1.5.0  # answer-generation fallback when OpenAI chat completions fail (see
 prometheus-client==0.21.1
 # embedding fallback when OpenAI embeddings fail (see FallbackEmbeddingService) - GeminiEmbeddingService
 # calls the Gemini REST API directly via httpx (already a dependency above), no SDK needed
+pytest==9.1.1  # first real unit test suite in this repo (backend/tests/unit) - metadata-aware retrieval
+pytest-asyncio==1.4.0  # async def tests (AgenticRagRetrieval.run() etc.)

@@ -32,13 +32,20 @@ class StudyAgentPipeline:
         self._answer_generator = answer_generator
         self._response_formatter = response_formatter
 
-    async def run(self, question: str) -> StudyAgentResponse:
+    async def run(
+        self,
+        question: str,
+        document_ids: tuple[str, ...] | None = None,
+        subjects: tuple[str, ...] | None = None,
+    ) -> StudyAgentResponse:
         processed_query = self._query_processor.process(question)
-        intent = self._intent_classifier.classify(question)
+        intent_prediction = self._intent_classifier.classify_with_confidence(question)
 
-        retrieval_result = await self._agentic_rag.run(processed_query)
+        retrieval_result = await self._agentic_rag.run(
+            processed_query, intent_prediction, document_ids=document_ids, subjects=subjects
+        )
 
-        prompt = self._prompt_builder.build(question, intent, list(retrieval_result.retrieved_chunks))
+        prompt = self._prompt_builder.build(question, intent_prediction.intent, list(retrieval_result.retrieved_chunks))
         generated_answer = self._answer_generator.generate(prompt)
 
         return self._response_formatter.format(generated_answer, retrieval_result)

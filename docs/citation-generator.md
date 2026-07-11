@@ -10,7 +10,7 @@ for every chunk that was retrieved.
 
 | Layer | Path | Responsibility |
 |---|---|---|
-| Domain entity | `backend/domain/entities/source_citation.py` | `SourceCitation` — `chunk_id`, `document_name`, `section`, `page` |
+| Domain entity | `backend/domain/entities/source_citation.py` | `SourceCitation` — `chunk_id`, `document_name`, `unit`, `section`, `page` |
 | Domain interface | `backend/domain/interfaces/citation_generator.py` | `ICitationGenerator` — `generate(chunks, document_names) -> list[SourceCitation]` |
 | Generator | `backend/rag/citations/citation_generator.py` | `CitationGenerator` |
 
@@ -32,9 +32,14 @@ citations = generator.generate(
 for c in citations:
     c.chunk_id        # "308d17f1-..."
     c.document_name   # "Class 11 Political Science" (or "Unknown document" if not resolvable)
-    c.section         # "8.1 Liberalism" (falls back to heading, then unit; None if none present)
+    c.unit            # "Unit 2" (extracted identifier; None if unit metadata is missing)
+    c.section         # "Section 2.2" (falls back to raw heading text if section is missing; None if neither present)
     c.page            # "Pages 100-102" or "Page 103" (or "Unknown page" if page fields are missing)
 ```
+
+`unit`/`section` display as a clean `Book -> Unit -> Section -> Pages` hierarchy (e.g. `Political
+Science`, `Unit 2`, `Section 2.2`, `Pages 21-23`) rather than the raw metadata value — see
+"Book → Unit → Section → Pages hierarchy" below.
 
 ## Why `document_names` is a plain dict, not a repository dependency
 
@@ -60,9 +65,26 @@ text, not a validated contract (same philosophy as
 |---|---|
 | `document_id` missing from `document_names` (or chunk has no `document_id` at all) | `document_name = "Unknown document"` |
 | No `document_names` argument passed at all | Every citation gets `"Unknown document"` |
-| `section` empty/missing | Falls back to `heading`, then `unit`, then `None` |
+| `unit` metadata empty/missing | `unit = None` |
+| `section` metadata empty/missing | Falls back to raw `heading` text; `None` if that's missing too (no longer falls back to `unit` — `unit` is its own field now, so folding it into `section` too would show the same value twice) |
+| `unit`/`section` metadata present but no clean identifier can be extracted (e.g. doesn't start with a number) | Humanized fallback (underscores → spaces, each word capitalized) instead of raising or showing raw text |
 | `page_start`/`page_end` missing | `page = "Unknown page"` |
 | Empty `chunks` list | `[]` |
+
+## Book → Unit → Section → Pages hierarchy
+
+`unit`/`section` chunk metadata is stored **normalized** (lowercase, underscore-joined — see
+`build_chunk_metadata()` in [embedding-service.md](embedding-service.md#chunk-metadata)), e.g.
+`"unit_2_political_theory"` or `"2.2_essential_elements_of_state"`. Previously this raw normalized
+string went straight into the citation. `_extract_identifier()` now pulls just the leading
+number/dotted-number (`"2"`, `"2.2"`) out of that string, skipping a literal `"unit"`/`"section"`
+label token if the metadata included one, and renders `f"Unit {identifier}"` /
+`f"Section {identifier}"`. `heading` is stored **raw** (not normalized), so a `section` fallback to
+it is used as-is. If no clean identifier can be extracted (e.g. an unusual heading shape),
+`_humanize()` turns the underscore-joined value back into readable words rather than showing raw
+underscores or raising — same "best-effort display text" philosophy as everything else in this
+module. No new metadata field was needed for any of this; `unit` on `SourceCitation` is populated
+entirely from the existing `unit` chunk metadata.
 
 ## "Attach citations to every answer"
 

@@ -43,4 +43,9 @@ export interface DocumentProgressResponse {
   status: DocumentStatus
   progress_percent: number
   chunk_count: number
+  /** Live pipeline stage ("parsing pages", "embedding chunks", ...) while a
+   * run is active; null otherwise. */
+  stage: string | null
+  /** Stage specifics ("embedded 300/621 (120 reused, no API cost)"). */
+  detail: string | null
 }

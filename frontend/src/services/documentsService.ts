@@ -29,4 +29,12 @@ export const documentsService = {
   async delete(documentId: string): Promise<void> {
     await apiClient.delete(`/documents/${documentId}`)
   },
+
+  /** Admin-only: reprocess an already-uploaded book through the latest
+   * ingestion pipeline in place (docs/reindex.md). 202 - the response is the
+   * document snapshot at acceptance time, not the finished result. */
+  async reindex(documentId: string): Promise<DocumentResponse> {
+    const { data } = await apiClient.post<DocumentResponse>(`/documents/${documentId}/reindex`)
+    return data
+  },
 }

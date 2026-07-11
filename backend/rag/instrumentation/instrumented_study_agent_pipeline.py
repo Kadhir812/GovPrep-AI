@@ -25,12 +25,17 @@ class InstrumentedStudyAgentPipeline:
     def __init__(self, inner: StudyAgentPipeline) -> None:
         self._inner = inner
 
-    async def run(self, question: str) -> StudyAgentResponse:
+    async def run(
+        self,
+        question: str,
+        document_ids: tuple[str, ...] | None = None,
+        subjects: tuple[str, ...] | None = None,
+    ) -> StudyAgentResponse:
         rag_queries_total.inc()
         study_requests_total.inc()
         start_time = time.perf_counter()
         try:
-            response = await self._inner.run(question)
+            response = await self._inner.run(question, document_ids=document_ids, subjects=subjects)
         except Exception:
             study_failure_total.inc()
             raise

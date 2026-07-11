@@ -2,14 +2,39 @@
 
 > **Note on provenance**: no `CLAUDE.md` files exist anywhere in this repository (verified by
 > search). This document consolidates the project's actual documentation instead —
-> `skills/architecture.md` + `skills/softwarearchitect.md` (founding spec/conventions) and all 37
+> `skills/architecture.md` + `skills/softwarearchitect.md` (founding spec/conventions) and all 49
 > files under `docs/*.md` (one per implemented stage, each with its own "Verified behavior" and
 > "Known gaps" sections this file compresses). Read a `docs/<name>.md` file directly when you need
 > full detail on one stage; this file is the fast-orientation index. **The Frontend section is the
 > one exception** — there is no `docs/frontend*.md`, so it was written by reading
 > `frontend/src/` directly (2026-07-06) rather than compressing an existing doc; re-verify it
 > against the code if it's been a while. `.git/` in this repo is present but empty (no commits),
-> so there's no history to cross-check dates or authorship against.
+> so there's no history to cross-check dates or authorship against. Four docs were added in a
+> later session covering retrieval-quality work not reflected in the file count above at the time
+> it was written: `docs/metadata-filtering.md`, `docs/query-expansion.md`,
+> `docs/bm25-caching.md`, `docs/retrieval-evaluation.md` — plus `docs/study-agent.md`,
+> `docs/hybrid-retrieval.md`, `docs/retrieval-reranker.md`, and `docs/citation-generator.md` were
+> updated in place.
+
+## Session delta 2026-07-10 (read this before the sections below)
+
+A full ingestion/retrieval upgrade shipped after most of this file was written — summary with
+per-feature detail links in
+[sessions/session-2026-07-10-ingestion-upgrade.md](sessions/session-2026-07-10-ingestion-upgrade.md):
+multi-book + subject filtering on the Study page (`MetadataFilter.is_in`, `GET /study/subjects`),
+subject metadata at ingestion (filename + divider detection, `rag/structuring/subject_rules.py`),
+table-aware ingestion (Docling→Camelot, `content_type="table"` chunks,
+`rag/parsing/tables/`), an admin re-index endpoint + button (`POST /documents/{id}/reindex`,
+atomic swap + healing, `docs/reindex.md`), diff-detection embedding reuse (`embed_text_hash`
+fingerprints), and live stage-level ingestion progress (`stage`/`detail` on the progress
+endpoint). All three ingested books are on the new pipeline (3,341 chunks, 476 table chunks,
+100% subject-tagged + fingerprinted). Backend now has **320 unit tests** (the "no tests" gap
+below is stale). New/updated docs: `subject-metadata.md`, `table-ingestion.md`, `reindex.md`,
+`metadata-filtering.md`, `study-agent.md`, `knowledge-base-api.md`. New deps: `docling`,
+`camelot-py[base]` (guarded imports — missing libs degrade gracefully). New settings:
+`TABLE_EXTRACTION_ENABLED`. Known-stale claims below this line: chunk counts, "no tests",
+"delete admin-only" (delete is auth-only; **re-index** is the admin-gated one; the sole user
+account was promoted to admin).
 
 ## What this is
 
@@ -95,27 +120,59 @@ before best-effort Chroma/disk cleanup). **No retrieval endpoints** — delibera
 ### RAG query stages (all library-level until agents wired them; no direct API route)
 - **Query processing** (`docs/query-processing.md`) — normalize, expand abbreviations (`FR`,
   `DPSP`), extract keywords (keeps "state"/"list" as keywords — subject-matter words here).
+- **Query expansion** (`docs/query-expansion.md`, new) — `QueryExpander`, deterministic keyword-table
+  term expansion (State → government/population/territory/...), no LLM. Broadens the dense
+  embedding text and BM25 keywords only, inside `RagRetrievalService.retrieve()` — the caller's
+  own `ProcessedQuery` is never mutated, and reranking still runs on the original, unexpanded
+  query. Toggle: `Settings.retrieval_query_expansion_enabled` (default on).
+- **Metadata-aware retrieval** (`docs/metadata-filtering.md`, new) — `MetadataFilter` (AND-of-equality,
+  backend-independent) threaded through `IVectorIndex`/`IKeywordIndex`/`IRetriever`/
+  `IRagRetrievalPipeline` (`metadata_filter=None` default, fully backward compatible); `ChromaVectorIndex`
+  translates it to Chroma's native `where`, `BM25Index` applies it as a Python predicate. `FilterBuilder`
+  (Study Agent only) derives a `content_type` filter from intent + glossary/exercise keyword
+  detection — the only thing allowed to construct a `MetadataFilter`. Toggle:
+  `Settings.retrieval_metadata_filtering_enabled` (default on; swaps in a no-op `NullFilterBuilder`
+  when off).
 - **Hybrid retrieval** (`docs/hybrid-retrieval.md`) — Chroma vector search + `rank_bm25` keyword
-  search, fused via Reciprocal Rank Fusion (`rrf_k=60`); BM25 corpus rebuilt from a full Chroma
-  scan **per request** (accepted tradeoff at current scale).
+  search, fused via Reciprocal Rank Fusion (`rrf_k=60`, configurable via `Settings.retrieval_rrf_k`).
+  Immediately after fusion, an additive **structural relevance boost** (heading/section/unit
+  Jaccard overlap, most-specific-field-precedence, no subject-specific keywords) promotes chunks
+  whose title echoes the query before the `top_k` cut. BM25 corpus is now a **process-level cache**
+  (`bm25_index_cache.py`, `docs/bm25-caching.md`, new) reused while the collection's chunk count is
+  unchanged — was rebuilt from a full Chroma scan on every request; measured 18–51x speedup.
 - **Reranking** (`docs/retrieval-reranker.md`) — `BM25Reranker`, second narrower BM25 pass over
   just the candidate pool; drops zero-score chunks (bug found/fixed via `rag-pipeline.md`'s
-  end-to-end test).
+  end-to-end test). A second bug fixed since: when *every* candidate has zero keyword overlap with
+  the query (a genuine vector-only match), it now falls back to the incoming `HybridRetriever`
+  order instead of silently returning `[]`.
 - **Prompt building** (`docs/prompt-builder.md`) — citation markers `[1]`/`[2]`, grounding +
   no-context instructions.
 - **Answer generation** (`docs/answer-generator.md`) — `OpenAIAnswerGenerator`, structured outputs
   (`sufficient_evidence`, `citations_used`), empty-context pre-flight short-circuit (no API call).
+  The Study Agent's own prompt instructions (`agents/study/prompting/templates.py`, not this
+  generic module) were tuned for TNPSC exam prep: prefer textbook wording over paraphrase, preserve
+  definitions, don't over-summarize, combine chunks only when necessary — verified as instructions
+  sent to the model, not model output (no live LLM call in this codebase's test suite).
 - **Citations** (`docs/citation-generator.md`) — deterministic per-chunk citation list (distinct
-  from the LLM's self-reported `citations_used`).
+  from the LLM's self-reported `citations_used`). Now renders a `Book -> Unit -> Section -> Pages`
+  hierarchy (`SourceCitation.unit`, new field) instead of the raw normalized metadata string.
+- **Retrieval evaluation** (`docs/retrieval-evaluation.md`, new) — `RetrievalEvaluator` runs a
+  labeled benchmark question set through the real `IRagRetrievalPipeline` and reports Recall@5/@10,
+  MRR, nDCG, latency, content-type/chunk-source distribution; `scripts/retrieval_eval/run_benchmark.py`
+  CLI writes a JSON+Markdown report every run.
 - **`RagPipeline`** (`docs/rag-pipeline.md`) — composes all of the above; retrieval half extracted
   into `RagRetrievalService` (shared by Study + Test Agents). Not itself wired to any route.
 
 ### Study Agent (`docs/study-agent.md`, `docs/study-agent-state.md`)
-`POST /api/v1/study/query` — **no auth** (deliberate). Rule-based intent detection
-(compare/example/summarize/explain), agentic RAG (retrieval-only, no answer generation baked in),
-intent-aware prompts, grounded answer + confidence score (0 on insufficient evidence, else fused
-retrieval score of cited chunks). `StudyAgentState` TypedDict exists but pipeline stages pass plain
-values, not the state object yet.
+`POST /api/v1/study/query` — **no auth** (deliberate). Intent detection is now a **weighted rule
+engine** (`IntentPrediction{intent, confidence}` — every matching keyword/phrase rule adds its
+weight, highest score wins, ties broken by rule-priority order; `classify()` still exists as a
+one-line wrapper for backward compatibility), not first-match-wins; agentic RAG (retrieval-only, no
+answer generation baked in) now also builds a `MetadataFilter` via `FilterBuilder` before
+retrieving (see metadata-filtering above), intent-aware prompts (tuned for TNPSC exam prep: prefer
+textbook wording, preserve definitions, don't over-summarize), grounded answer + confidence score
+(0 on insufficient evidence, else fused retrieval score of cited chunks). `StudyAgentState`
+TypedDict exists but pipeline stages pass plain values, not the state object yet.
 
 ### Test Agent (`docs/test-agent.md`) — code under `agents/testmc/` (renamed from `test/` to avoid
 pytest collection issues)
@@ -280,7 +337,9 @@ fastapi, uvicorn, sqlalchemy[asyncio]+asyncpg, alembic, pyjwt, pwdlib[argon2], p
 pydantic-settings, python-multipart, pypdf + pymupdf (PDF), langdetect, openai, chromadb (+pinned
 `posthog<4` for a telemetry signature mismatch), rank-bm25, **httpx** (pinned explicitly this
 session — Calendar/OAuth HTTP calls), **cryptography** (Fernet token encryption, added this
-session).
+session), **pytest** + **pytest-asyncio** (added in a later session — the first real unit test
+suite in this repo, `backend/tests/unit/`, ~200 tests covering the retrieval/citation/answer-
+generation work below).
 
 ## Cross-cutting known gaps (still open as of the latest docs)
 

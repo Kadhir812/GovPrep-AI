@@ -1,13 +1,11 @@
-from dataclasses import dataclass, replace
-
 from domain.entities.chunk import Chunk
 from domain.entities.parsed_document import ParsedDocument
-from domain.entities.structured_document import DocumentSection
+from domain.entities.structured_document import DocumentSection, PageBounds
 from domain.interfaces.chunker import IChunker
 from domain.interfaces.document_structurer import IDocumentStructurer
 from rag.chunking.section_chunker import split_section_text
 from rag.chunking.token_estimator import estimate_tokens
-from rag.structuring.document_structurer import DocumentStructurer
+from rag.structuring.document_structurer import DocumentStructurer, page_for_offset
 
 DEFAULT_TARGET_TOKENS = 400
 DEFAULT_OVERLAP_TOKENS = 60
@@ -15,13 +13,21 @@ DEFAULT_MAX_TOKENS = 512
 DEFAULT_MIN_TOKENS = 120
 
 
-@dataclass(frozen=True, slots=True)
-class _ChunkPiece:
-    text: str
-    section: DocumentSection
-
-
 class RecursiveChunker(IChunker):
+    """Section-first chunking with sections as hard semantic boundaries.
+
+    Every detected heading owns exactly one concept in an educational
+    textbook, so a chunk never mixes text from two sections: an oversized
+    section is split (with overlap) and its sub-minimum tail pieces coalesce
+    only within that section, while a section smaller than min_tokens stays a
+    standalone chunk rather than being merged into a neighbouring concept.
+    Retrieval precision is deliberately preferred over the minimum token
+    budget. Every chunk carries its own section's unit/heading/content_type,
+    but page_start/page_end are resolved from the chunk's own text position -
+    not copied wholesale from the section - so a chunk drawn from the tail of
+    a multi-page section cites the pages it actually occupies, not the whole
+    section's span."""
+
     def __init__(
         self,
         target_tokens: int = DEFAULT_TARGET_TOKENS,
@@ -47,88 +53,39 @@ class RecursiveChunker(IChunker):
     def chunk(self, document: ParsedDocument) -> list[Chunk]:
         structured = self._structurer.structure(document)
 
-        pieces: list[_ChunkPiece] = []
+        chunks: list[Chunk] = []
         for section in structured.sections:
-            section_pieces = split_section_text(
+            for piece_text, local_start, local_end in split_section_text(
                 section.text,
                 target_tokens=self._target_tokens,
                 overlap_tokens=self._overlap_tokens,
                 max_tokens=self._max_tokens,
                 min_tokens=self._min_tokens,
-            )
-            for piece in section_pieces:
-                pieces.append(_ChunkPiece(text=piece, section=section))
-
-        coalesced_pieces = self._coalesce_adjacent_pieces(pieces)
-
-        chunks: list[Chunk] = []
-        index = 0
-        for piece in coalesced_pieces:
-            chunks.append(self._build_chunk(index, piece.text, piece.section))
-            index += 1
+            ):
+                chunks.append(
+                    self._build_chunk(
+                        len(chunks), piece_text, local_start, local_end, section, structured.page_bounds
+                    )
+                )
         return chunks
 
-    def _coalesce_adjacent_pieces(self, pieces: list[_ChunkPiece]) -> list[_ChunkPiece]:
-        if not pieces:
-            return []
-
-        coalesced: list[_ChunkPiece] = []
-        buffer = pieces[0]
-        for piece in pieces[1:]:
-            if self._should_merge(buffer, piece):
-                buffer = self._merge_pieces(buffer, piece)
-                continue
-            coalesced.append(buffer)
-            buffer = piece
-        coalesced.append(buffer)
-
-        merged_tail: list[_ChunkPiece] = []
-        for piece in coalesced:
-            if (
-                merged_tail
-                and estimate_tokens(piece.text) < self._min_tokens
-                and self._can_fit(merged_tail[-1], piece)
-            ):
-                merged_tail[-1] = self._merge_pieces(merged_tail[-1], piece)
-            else:
-                merged_tail.append(piece)
-
-        return merged_tail
-
-    def _should_merge(self, left: _ChunkPiece, right: _ChunkPiece) -> bool:
-        left_tokens = estimate_tokens(left.text)
-        right_tokens = estimate_tokens(right.text)
-        if left_tokens >= self._target_tokens and right_tokens >= self._min_tokens:
-            return False
-        return self._can_fit(left, right)
-
-    def _can_fit(self, left: _ChunkPiece, right: _ChunkPiece) -> bool:
-        return estimate_tokens(self._join_piece_text(left.text, right.text)) <= self._max_tokens
-
-    def _merge_pieces(self, left: _ChunkPiece, right: _ChunkPiece) -> _ChunkPiece:
-        text = self._join_piece_text(left.text, right.text)
-        section = left.section
-        if not section.heading_path and right.section.heading_path:
-            section = right.section
-        return _ChunkPiece(
-            text=text,
-            section=replace(
-                section,
-                text=text,
-                page_start=min(left.section.page_start, right.section.page_start),
-                page_end=max(left.section.page_end, right.section.page_end),
-            ),
-        )
-
-    @staticmethod
-    def _join_piece_text(left: str, right: str) -> str:
-        return f"{left.strip()}\n\n{right.strip()}".strip()
-
-    def _build_chunk(self, index: int, text: str, section: DocumentSection) -> Chunk:
+    def _build_chunk(
+        self,
+        index: int,
+        text: str,
+        local_start: int,
+        local_end: int,
+        section: DocumentSection,
+        page_bounds: tuple[PageBounds, ...],
+    ) -> Chunk:
         heading_path = section.heading_path
         unit = heading_path[0].title if len(heading_path) >= 1 else None
         section_title = heading_path[1].title if len(heading_path) >= 2 else None
         heading = heading_path[-1].title if heading_path else None
+        abs_start = section.abs_start + local_start
+        abs_end_exclusive = section.abs_start + local_end
+        page_start = page_for_offset(abs_start, page_bounds)
+        page_end = page_for_offset(max(abs_start, abs_end_exclusive - 1), page_bounds)
         return Chunk(
             index=index,
             text=text,
@@ -138,7 +95,8 @@ class RecursiveChunker(IChunker):
             heading=heading,
             heading_path=tuple(h.title for h in heading_path),
             content_type=section.content_type,
-            page_start=section.page_start,
-            page_end=section.page_end,
+            page_start=page_start,
+            page_end=max(page_start, page_end),
             token_count=estimate_tokens(text),
+            subject=section.subject,
         )

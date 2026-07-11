@@ -96,6 +96,14 @@ partway, the worst case is a harmless orphaned vector or an orphaned file — ne
 relational row pointing at data that no longer exists. `404` if the document doesn't exist;
 deleting an already-deleted id is idempotently `404`, not a silent no-op `204`.
 
+## Re-index (added later)
+
+`POST /documents/{id}/reindex` (admin-only, 202) reprocesses an existing book through the latest
+ingestion pipeline in place — same document id and upload history, freshly rebuilt
+chunks/subject metadata/table chunks/embeddings/Chroma metadata, atomic Postgres swap with
+idempotent Chroma healing, progress via the existing progress endpoint. Full detail:
+[reindex.md](reindex.md).
+
 ## Known gaps / next steps
 
 - No retrieval endpoints, by design — nothing here returns chunk content or similarity results.
@@ -103,5 +111,7 @@ deleting an already-deleted id is idempotently `404`, not a silent no-op `204`.
 - Delete has no soft-delete/undo — it's immediate and irreversible from the API's perspective
   (the file and vectors are gone; only Postgres's own crash-durability protects the transaction
   itself).
-- `progress_percent` is coarse (four fixed values) rather than a live measure of how far through
-  parsing/chunking/embedding a `processing` document actually is, for the reasons above.
+- ~~`progress_percent` is coarse (four fixed values)~~ — while a run is live, the progress
+  endpoint now returns stage-level `stage`/`detail`/`progress_percent` published by the pipeline
+  itself ("embedding chunks — embedded 300/621", see [reindex.md](reindex.md)); the four fixed
+  values remain only as the fallback when no run is active.

@@ -60,14 +60,24 @@ substituted in with zero changes anywhere else.
   re-score anything, so the input order is preserved, truncated to `top_k`, rather than reshuffled
   arbitrarily.
 - `top_k <= 0` → `[]`.
-- Candidates with a BM25 score of `0` (no lexical overlap with the query at all) are dropped
-  entirely, even if fewer than `top_k` candidates remain as a result. This was fixed after
+- Candidates with a BM25 score of `0` (no lexical overlap with the query at all) are dropped from
+  the *rescored* set, even if fewer than `top_k` candidates remain as a result. This was fixed after
   [rag-pipeline.md](rag-pipeline.md#bug-found-and-fixed-while-verifying-this-pipeline) surfaced it
   during end-to-end testing: with a small candidate pool, `rerank()` originally padded its output
   up to `top_k` with zero-relevance chunks just because there weren't enough better candidates to
   displace them — e.g. asking for the top 3 of a 3-chunk pool returned a chunk with zero shared
   keywords alongside two genuinely relevant ones. Matches the same score-floor behavior
   `BM25Index.search()` (initial retrieval) already had.
+- **Total keyword-overlap failure now falls back to the incoming order, never returns `[]`.** A
+  second bug, found later: if query keywords exist but *every* candidate has zero lexical overlap
+  with them (e.g. a genuine vector-only match — see hybrid-retrieval.md's own "zero shared
+  keywords" verified example, "body that organizes voting..." matching the Election Commission
+  chunk with no literal term overlap at all), the score-`0` filter above emptied the *entire* list,
+  silently discarding a semantically relevant `HybridRetriever` result. Fixed: when the
+  keyword-overlap filter leaves nothing to rank, `rerank()` now returns `chunks[:top_k]` — the
+  original incoming order — instead of `[]`. Scoped precisely to the *total*-failure case; partial
+  overlap (some candidates match, some don't) is unchanged from the bullet above. Logs at `DEBUG`
+  (`rag.retrieval.bm25_reranker`) when this fallback triggers.
 
 ## Dependencies
 

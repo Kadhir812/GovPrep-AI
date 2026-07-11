@@ -1,3 +1,4 @@
+from domain.entities.metadata_filter import MetadataFilter
 from domain.entities.processed_query import ProcessedQuery
 from domain.entities.rag_result import RagResult
 from domain.entities.rag_retrieval_result import RagRetrievalResult
@@ -6,6 +7,7 @@ from domain.interfaces.citation_generator import ICitationGenerator
 from domain.interfaces.document_repository import IDocumentRepository
 from domain.interfaces.embedding_service import IEmbeddingService
 from domain.interfaces.prompt_builder import IPromptBuilder
+from domain.interfaces.query_expander import IQueryExpander
 from domain.interfaces.query_processor import IQueryProcessor
 from domain.interfaces.rag_retrieval_pipeline import IRagRetrievalPipeline
 from domain.interfaces.reranker import IReranker
@@ -44,6 +46,7 @@ class RagPipeline(IRagRetrievalPipeline):
         answer_generator: IAnswerGenerator,
         citation_generator: ICitationGenerator,
         document_repository: IDocumentRepository,
+        query_expander: IQueryExpander,
         retrieval_top_k: int = DEFAULT_RETRIEVAL_TOP_K,
         rerank_top_k: int = DEFAULT_RERANK_TOP_K,
     ) -> None:
@@ -56,6 +59,7 @@ class RagPipeline(IRagRetrievalPipeline):
             reranker=reranker,
             citation_generator=citation_generator,
             document_repository=document_repository,
+            query_expander=query_expander,
             retrieval_top_k=retrieval_top_k,
             rerank_top_k=rerank_top_k,
         )
@@ -73,5 +77,7 @@ class RagPipeline(IRagRetrievalPipeline):
             retrieved_chunks=retrieval_result.retrieved_chunks,
         )
 
-    async def retrieve(self, processed_query: ProcessedQuery) -> RagRetrievalResult:
-        return await self._retrieval_service.retrieve(processed_query)
+    async def retrieve(
+        self, processed_query: ProcessedQuery, metadata_filter: MetadataFilter | None = None
+    ) -> RagRetrievalResult:
+        return await self._retrieval_service.retrieve(processed_query, metadata_filter=metadata_filter)

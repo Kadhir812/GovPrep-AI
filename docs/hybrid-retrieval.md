@@ -8,11 +8,13 @@ No reranking model and no LLM call happen anywhere in this module — fusion is 
 
 | Layer | Path | Responsibility |
 |---|---|---|
-| Domain entities | `backend/domain/entities/{indexed_chunk,scored_chunk}.py` | `IndexedChunk` (id, text, metadata), `ScoredChunk` (+ `score`) |
-| Domain interfaces | `backend/domain/interfaces/{vector_index,keyword_index}.py` | `IVectorIndex`, `IKeywordIndex` |
-| Vector search | `backend/rag/retrieval/vector_index.py` | `ChromaVectorIndex` — read side of the embedded Chroma store |
-| Keyword search | `backend/rag/retrieval/bm25_index.py` | `BM25Index` — `rank_bm25.BM25Okapi` over an in-memory corpus |
-| Fusion | `backend/rag/retrieval/hybrid_retriever.py` | `HybridRetriever` — RRF merge, dedup, top-k |
+| Domain entities | `backend/domain/entities/{indexed_chunk,scored_chunk,metadata_filter}.py` | `IndexedChunk` (id, text, metadata), `ScoredChunk` (+ `score`), `MetadataFilter` (see [metadata-filtering.md](metadata-filtering.md)) |
+| Domain interfaces | `backend/domain/interfaces/{vector_index,keyword_index}.py` | `IVectorIndex` (+ `count()`), `IKeywordIndex` — both `search()` signatures take an optional `metadata_filter: MetadataFilter \| None` |
+| Vector search | `backend/rag/retrieval/vector_index.py` | `ChromaVectorIndex` — read side of the embedded Chroma store; translates `MetadataFilter` into Chroma's native `where` |
+| Keyword search | `backend/rag/retrieval/bm25_index.py` | `BM25Index` — `rank_bm25.BM25Okapi` over an in-memory corpus; applies `MetadataFilter.matches()` per candidate |
+| BM25 corpus cache | `backend/rag/retrieval/bm25_index_cache.py` | `Bm25IndexCache`, `get_cached_bm25_index()` — see [bm25-caching.md](bm25-caching.md) |
+| Structural relevance | `backend/rag/retrieval/structural_relevance.py` | `structural_relevance_score()` — heading/section/unit boost, see below |
+| Fusion | `backend/rag/retrieval/hybrid_retriever.py` | `HybridRetriever` — RRF merge, dedup, top-k, then structural-relevance boost |
 
 Input is a `ProcessedQuery` from [query-processing.md](query-processing.md) plus a
 pre-computed query embedding (via `IEmbeddingService.embed_query`, see
@@ -30,6 +32,9 @@ from rag.retrieval.vector_index import ChromaVectorIndex
 
 vector_index = ChromaVectorIndex(persist_dir=settings.chroma_persist_dir, collection_name=settings.chroma_collection_name)
 keyword_index = BM25Index(corpus=vector_index.get_all())  # snapshot of everything currently indexed
+# In production DI (api/v1/dependencies/{study,tests}.py), use
+# get_cached_bm25_index(vector_index, ...) instead of constructing BM25Index
+# directly - see bm25-caching.md.
 retriever = HybridRetriever(vector_index=vector_index, keyword_index=keyword_index)
 
 embedder = OpenAIEmbeddingService(api_key=settings.openai_api_key)
@@ -37,6 +42,9 @@ processed_query = QueryProcessor().process("What is FR?")
 query_embedding = embedder.embed_query(processed_query.normalized_query)
 
 results = retriever.retrieve(processed_query, query_embedding, top_k=5)
+# Optionally scope the search: retriever.retrieve(processed_query, query_embedding,
+# top_k=5, metadata_filter=MetadataFilter(equals={"content_type": "concept"}))
+# See metadata-filtering.md.
 for r in results:
     r.chunk_id  # Chroma vector id (== the chunk's Postgres id, see metadata-storage.md)
     r.text      # original chunk text
@@ -81,6 +89,48 @@ fusing — more than the final `top_k` — so fusion has enough material to surf
 ranked, say, 8th in vector search and 3rd in BM25, ahead of a chunk that ranked 1st in only one of
 the two.
 
+## Metadata filtering
+
+Both `search()` methods accept an optional `metadata_filter: MetadataFilter | None`, forwarded
+unchanged by `HybridRetriever.retrieve()` to both the vector and keyword index so a filter always
+constrains both methods identically. `ChromaVectorIndex` translates a `MetadataFilter` into
+Chroma's native `where` clause (the only place that syntax appears); `BM25Index` applies the same
+filter as a plain Python equality check (`MetadataFilter.matches()`) over each candidate's
+metadata. `None` (the default everywhere) means no filtering — behavior is unchanged from before
+this existed. Full design, the `MetadataFilter` dataclass, and `FilterBuilder` (which is the only
+thing allowed to construct one) are in [metadata-filtering.md](metadata-filtering.md).
+
+## Structural relevance boosting
+
+Immediately after RRF fusion and before the `top_k` cut (not again in the reranker — see
+[retrieval-reranker.md](retrieval-reranker.md) — to avoid double-counting the same signal), each
+fused score is additively boosted by `structural_relevance_score()`
+(`rag/retrieval/structural_relevance.py`): a query term echoed in a chunk's own
+`heading`/`section`/`unit` metadata outranks a chunk that only matches on body text, at equal
+semantic similarity (e.g. a section titled "Essential Elements of State" should outrank a "John
+Locke" chunk for the query "Elements of State", even with similar vector/BM25 scores). Scored via
+normalized (Jaccard) token overlap between query keywords and each field's tokens, giving
+precedence to the *most specific* field with any overlap (heading, then section, then unit) rather
+than summing all three — a chunk's heading is a stronger signal than its broader unit title, and
+they're hierarchically nested, so summing would double-count one underlying match. Generic
+document-structure words (`"unit"`, `"section"` as literal tokens) and pure numbers are stripped
+before comparing, so the mechanism never depends on any subject-specific vocabulary — it works
+identically for History, Economics, Geography, Science, Commerce, or Political Science content.
+Additive (not multiplicative) and bounded by `structural_boost_weight` (default `0.05`,
+constructor-configurable on `HybridRetriever`), so it's calibratable independently of RRF's own
+score scale. Every chunk's base score, boost, and final score are logged at `DEBUG`
+(`rag.retrieval.hybrid_retriever`) for evaluation.
+
+## Configuration
+
+`candidate_pool_size` and `rrf_k` are `HybridRetriever` constructor parameters, now sourced from
+`Settings.retrieval_candidate_pool_size` / `retrieval_rrf_k`
+(`RETRIEVAL_CANDIDATE_POOL_SIZE` / `RETRIEVAL_RRF_K` env vars) in production DI rather than
+hardcoded — defaults (`50` / `60`) are unchanged, this only moved where the values live. Query
+expansion and metadata filtering are similarly toggled via `retrieval_query_expansion_enabled` /
+`retrieval_metadata_filtering_enabled` (both default `true`, matching prior always-on behavior) —
+see [query-expansion.md](query-expansion.md) and [metadata-filtering.md](metadata-filtering.md).
+
 ## Verified behavior
 
 Run directly (temporary Chroma store, real OpenAI embeddings, no mocks) against a small six-item
@@ -103,12 +153,16 @@ Commission, and one deliberately unrelated non-civics sentence:
   RAG stage before [the ingestion pipeline](ingestion-pipeline.md) wired those in. Building a
   `/query` or `/search` endpoint (still excluded from the Knowledge Base API by design, see
   [knowledge-base-api.md](knowledge-base-api.md)) is a separate step.
-- `BM25Index` is rebuilt from a full corpus scan on every construction — no persistence, caching,
-  or incremental update. Fine for this project's corpus size (hundreds of chunks per book); would
-  need revisiting at a much larger scale.
+- ~~`BM25Index` is rebuilt from a full corpus scan on every construction~~ — **resolved** in
+  production DI via `get_cached_bm25_index()` (see [bm25-caching.md](bm25-caching.md)), a
+  process-level cache reused while the collection's chunk count is unchanged. `BM25Index` itself
+  is still rebuilt-on-construction by design (no persistence/incremental update inside the class
+  itself) — the cache sits in front of it, not inside it.
 - Reranking is now a separate, optional stage — see [retrieval-reranker.md](retrieval-reranker.md)
   (`BM25Reranker` / `IReranker`) — chained manually after `retrieve()`, not automatic.
-- No metadata filtering (e.g. restrict search to one document/unit/content_type) — both search
-  methods run over the entire indexed corpus every time.
+- ~~No metadata filtering~~ — **resolved**, see "Metadata filtering" above.
 - `ChromaVectorIndex._distance_to_score` is a generic, display-only conversion; it is never used
   by the fusion math itself (see "Why Reciprocal Rank Fusion" above).
+- Structural relevance boosting's own accepted tradeoff: a query that incidentally shares a word
+  with an unrelated unit/section title can get a small undeserved boost — mitigated (unit weighted
+  lowest, boost capped by `structural_boost_weight`) but not eliminated.

@@ -24,7 +24,7 @@ export function UploadDocumentForm({ onSubmit, isPending, isError, errorMessage 
     <div className="rounded-lg bg-white p-6 shadow-sm dark:bg-gray-800">
       <h1 className="text-lg font-semibold text-gray-900 dark:text-gray-100">Knowledge base</h1>
       <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">
-        Upload a PDF, TXT, or Markdown file (up to 25MB). It's ingested in the background - the row below
+        Upload a PDF, TXT, or Markdown file (up to 35MB). It's ingested in the background - the row below
         will update as parsing, chunking, and embedding progress.
       </p>
 

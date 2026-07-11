@@ -10,6 +10,7 @@ from domain.interfaces.chunk_repository import IChunkRepository
 from domain.interfaces.document_repository import IDocumentRepository
 from domain.interfaces.unit_of_work import IUnitOfWork
 from domain.interfaces.vector_store import IVectorStore
+from services.knowledge_base.ingestion_progress import progress_reporter
 
 _PROGRESS_BY_STATUS: dict[DocumentStatus, int] = {
     DocumentStatus.PENDING: 0,
@@ -53,11 +54,18 @@ class DocumentService:
     async def get_progress(self, document_id: uuid.UUID) -> DocumentProgress:
         document = await self.get_document(document_id)
         chunk_records = await self._chunk_repository.get_by_document_id(document_id)
+        # A live stage snapshot (published by the running pipeline) beats the
+        # coarse status-mapped percent - but only while the document is
+        # actually PROCESSING: a leftover snapshot must never contradict a
+        # terminal status.
+        snapshot = progress_reporter.get(document_id) if document.status == DocumentStatus.PROCESSING else None
         return DocumentProgress(
             document_id=document.id,
             status=document.status,
-            progress_percent=_PROGRESS_BY_STATUS[document.status],
+            progress_percent=snapshot.percent if snapshot else _PROGRESS_BY_STATUS[document.status],
             chunk_count=len(chunk_records),
+            stage=snapshot.stage if snapshot else None,
+            detail=(snapshot.detail or None) if snapshot else None,
         )
 
     async def delete_document(self, document_id: uuid.UUID) -> None:

@@ -1,5 +1,15 @@
 export interface StudyQueryRequest {
   question: string
+  /** Optional explicit book scoping: retrieval is restricted to these
+   * ingested documents. Omitted/empty means search every book. */
+  document_ids?: string[]
+  /** Optional explicit subject scoping (values from GET /study/subjects).
+   * Omitted/empty means search every subject. */
+  subjects?: string[]
+}
+
+export interface StudySubjectsResponse {
+  subjects: string[]
 }
 
 export interface StudyCitationResponse {

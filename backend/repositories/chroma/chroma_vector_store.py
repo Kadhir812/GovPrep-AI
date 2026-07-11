@@ -2,8 +2,13 @@ import chromadb
 from chromadb.config import Settings as ChromaClientSettings
 
 from core.exceptions.vector_store import VectorStoreError
+from domain.entities.stored_embedding import StoredEmbedding
 from domain.entities.vector_record import VectorRecord
 from domain.interfaces.vector_store import IVectorStore
+
+# Applied on collection creation only; must match the read side in
+# rag/retrieval/vector_index.py (see the rationale there).
+HNSW_COLLECTION_METADATA = {"hnsw:search_ef": 100}
 
 
 class ChromaVectorStore(IVectorStore):
@@ -22,7 +27,9 @@ class ChromaVectorStore(IVectorStore):
             path=persist_dir,
             settings=ChromaClientSettings(anonymized_telemetry=False),
         )
-        self._collection = self._client.get_or_create_collection(name=collection_name)
+        self._collection = self._client.get_or_create_collection(
+            name=collection_name, metadata=HNSW_COLLECTION_METADATA
+        )
 
     def insert(self, records: list[VectorRecord]) -> None:
         if not records:
@@ -57,3 +64,30 @@ class ChromaVectorStore(IVectorStore):
             self._collection.delete(ids=list(ids))
         except Exception as exc:
             raise VectorStoreError(f"Failed to delete {len(ids)} vector record(s)") from exc
+
+    def list_ids(self, document_id: str) -> list[str]:
+        try:
+            result = self._collection.get(where={"document_id": document_id}, include=[])
+            return list(result["ids"])
+        except Exception as exc:
+            raise VectorStoreError(f"Failed to list vector ids for document {document_id}") from exc
+
+    def get_stored_embeddings(self, document_id: str) -> list[StoredEmbedding]:
+        try:
+            result = self._collection.get(
+                where={"document_id": document_id}, include=["embeddings", "metadatas"]
+            )
+            return [
+                StoredEmbedding(
+                    vector_id=vector_id,
+                    embed_text_hash=str(metadata.get("embed_text_hash", "")),
+                    # Chroma returns numpy arrays for embeddings - normalize.
+                    embedding=[float(value) for value in embedding],
+                    embedding_model=str(metadata.get("embedding_model", "")),
+                )
+                for vector_id, embedding, metadata in zip(
+                    result["ids"], result["embeddings"], result["metadatas"]
+                )
+            ]
+        except Exception as exc:
+            raise VectorStoreError(f"Failed to fetch stored embeddings for document {document_id}") from exc

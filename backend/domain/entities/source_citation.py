@@ -5,5 +5,6 @@ from dataclasses import dataclass
 class SourceCitation:
     chunk_id: str
     document_name: str
+    unit: str | None
     section: str | None
     page: str

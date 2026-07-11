@@ -34,5 +34,8 @@ class DocumentProgressResponse(BaseModel):
     status: DocumentStatus
     progress_percent: int
     chunk_count: int
+    # Live stage info while an ingestion/re-index run is active; None otherwise.
+    stage: str | None = None
+    detail: str | None = None
 
     model_config = {"from_attributes": True}

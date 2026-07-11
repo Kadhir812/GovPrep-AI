@@ -1,3 +1,5 @@
+import logging
+
 from rank_bm25 import BM25Okapi
 
 from domain.entities.processed_query import ProcessedQuery
@@ -6,6 +8,8 @@ from domain.interfaces.reranker import IReranker
 from rag.retrieval.tokenizer import tokenize
 
 DEFAULT_TOP_K = 5
+
+logger = logging.getLogger(__name__)
 
 
 class BM25Reranker(IReranker):
@@ -48,5 +52,22 @@ class BM25Reranker(IReranker):
             for chunk, tokens, score in zip(chunks, tokenized_chunks, scores)
             if keyword_set.intersection(tokens)
         ]
+
+        if not rescored:
+            # BM25 has nothing to rank here - every candidate has zero lexical
+            # overlap with the query (e.g. a vector-only match, see
+            # hybrid-retrieval.md's "zero shared keywords" example), not "all
+            # candidates are irrelevant". Discarding them would silently turn
+            # a real, semantically-relevant HybridRetriever result into "no
+            # answer" downstream. Falling back to the incoming (fused, and
+            # since last change, structurally-boosted) HybridRetriever order
+            # means this reranker can only ever improve or preserve ranking,
+            # never erase it.
+            logger.debug(
+                "bm25_reranker no keyword overlap across %d candidate(s); falling back to incoming order",
+                len(chunks),
+            )
+            return chunks[:top_k]
+
         rescored.sort(key=lambda scored_chunk: scored_chunk.score, reverse=True)
         return rescored[:top_k]

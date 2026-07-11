@@ -2,6 +2,7 @@ from agents.study.models.response import StudyAgentResponse
 from domain.entities.generated_answer import GeneratedAnswer
 from domain.entities.rag_retrieval_result import RagRetrievalResult
 from domain.entities.scored_chunk import ScoredChunk
+from domain.entities.source_citation import SourceCitation
 
 
 class StudyResponseFormatter:
@@ -16,11 +17,27 @@ class StudyResponseFormatter:
     def format(self, generated_answer: GeneratedAnswer, retrieval_result: RagRetrievalResult) -> StudyAgentResponse:
         return StudyAgentResponse(
             answer=generated_answer.answer,
-            citations=retrieval_result.citations,
+            citations=self._select_citations(generated_answer, retrieval_result.citations),
             related_topics=self._extract_related_topics(retrieval_result.retrieved_chunks),
             retrieved_chunks=retrieval_result.retrieved_chunks,
             confidence_score=self._compute_confidence_score(generated_answer, retrieval_result.retrieved_chunks),
         )
+
+    @staticmethod
+    def _select_citations(
+        generated_answer: GeneratedAnswer, all_citations: tuple[SourceCitation, ...]
+    ) -> tuple[SourceCitation, ...]:
+        """Show only the sources the model actually cited (`citations_used`),
+        not every retrieved chunk - a retrieved-but-unused chunk (e.g. a
+        same-keyword match from an unrelated unit) previously showed up in
+        every answer's source list regardless of whether the prose ever
+        referenced it. Falls back to the full retrieved list only when the
+        model cited nothing at all, matching _compute_confidence_score's own
+        "cited chunks, else all chunks" fallback below - an empty citation
+        list would otherwise make a real, evidenced answer look sourceless."""
+        cited_chunk_ids = {citation.chunk_id for citation in generated_answer.citations}
+        filtered = tuple(citation for citation in all_citations if citation.chunk_id in cited_chunk_ids)
+        return filtered or all_citations
 
     @staticmethod
     def _extract_related_topics(chunks: tuple[ScoredChunk, ...]) -> tuple[str, ...]:

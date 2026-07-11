@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useDocumentProgress } from '../../hooks/useDocuments'
 import { DocumentStatus } from '../../types/documents'
 import type { DocumentResponse } from '../../types/documents'
@@ -8,21 +8,55 @@ interface DocumentRowProps {
   document: DocumentResponse
   onDelete: (documentId: string) => void
   deletePending: boolean
+  canReindex: boolean
+  onReindex: (documentId: string) => void
+  reindexPending: boolean
+  reindexError: string | null
 }
 
-export function DocumentRow({ document, onDelete, deletePending }: DocumentRowProps) {
+export function DocumentRow({
+  document,
+  onDelete,
+  deletePending,
+  canReindex,
+  onReindex,
+  reindexPending,
+  reindexError,
+}: DocumentRowProps) {
   const [showDetails, setShowDetails] = useState(false)
-  const progressQuery = useDocumentProgress(document.id, document.status)
+  // A re-index is accepted (202) before its background task has necessarily
+  // flipped the document to "processing" - this keeps the progress bar/badge
+  // live from the moment the click lands instead of waiting for a refetch
+  // that might still show the old "completed" snapshot. Cleared once the
+  // progress endpoint itself reports a non-processing status.
+  const [justTriggeredReindex, setJustTriggeredReindex] = useState(false)
+
+  const effectiveInitialStatus = justTriggeredReindex ? DocumentStatus.Processing : document.status
+  const progressQuery = useDocumentProgress(document.id, effectiveInitialStatus)
 
   // The progress endpoint's own `status` is fresher than the list snapshot
   // while polling is active; falls back to the list snapshot otherwise.
-  const displayStatus = progressQuery.data?.status ?? document.status
+  const displayStatus = progressQuery.data?.status ?? effectiveInitialStatus
   const showProgressBar =
     progressQuery.data && (displayStatus === DocumentStatus.Pending || displayStatus === DocumentStatus.Processing)
+  const isProcessing = displayStatus === DocumentStatus.Pending || displayStatus === DocumentStatus.Processing
+
+  useEffect(() => {
+    if (justTriggeredReindex && progressQuery.data && !isProcessing) {
+      setJustTriggeredReindex(false)
+    }
+  }, [justTriggeredReindex, progressQuery.data, isProcessing])
 
   function handleDelete() {
     if (window.confirm(`Delete "${document.title}"? This cannot be undone.`)) {
       onDelete(document.id)
+    }
+  }
+
+  function handleReindex() {
+    if (window.confirm(`Re-index "${document.title}"? This rebuilds its chunks and embeddings in place.`)) {
+      setJustTriggeredReindex(true)
+      onReindex(document.id)
     }
   }
 
@@ -49,7 +83,10 @@ export function DocumentRow({ document, onDelete, deletePending }: DocumentRowPr
             />
           </div>
           <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-            {progressQuery.data.progress_percent}% · {progressQuery.data.chunk_count} chunks indexed
+            {progressQuery.data.progress_percent}%
+            {progressQuery.data.stage ? ` · ${progressQuery.data.stage}` : ''}
+            {progressQuery.data.detail ? ` — ${progressQuery.data.detail}` : ''}
+            {!progressQuery.data.stage && ` · ${progressQuery.data.chunk_count} chunks indexed`}
           </p>
         </div>
       )}
@@ -70,7 +107,20 @@ export function DocumentRow({ document, onDelete, deletePending }: DocumentRowPr
         >
           Delete
         </button>
+        {canReindex && (
+          <button
+            type="button"
+            onClick={handleReindex}
+            disabled={reindexPending || isProcessing}
+            title="Rebuild this book's chunks, subject metadata, table extraction, and embeddings using the latest pipeline"
+            className="font-medium text-emerald-600 hover:underline disabled:opacity-50 dark:text-emerald-400"
+          >
+            {reindexPending || (justTriggeredReindex && isProcessing) ? 'Re-indexing…' : 'Re-index'}
+          </button>
+        )}
       </div>
+
+      {canReindex && reindexError && <p className="mt-2 text-xs text-red-600">{reindexError}</p>}
 
       {showDetails && (
         <dl className="mt-3 grid grid-cols-2 gap-3 border-t border-gray-100 pt-3 text-xs text-gray-600 sm:grid-cols-3 dark:border-gray-700 dark:text-gray-400">

@@ -1,8 +1,10 @@
 import { useState } from 'react'
 import { DocumentRow } from '../features/documents/DocumentRow'
 import { UploadDocumentForm } from '../features/documents/UploadDocumentForm'
-import { useDeleteDocument, useDocuments, useUploadDocument } from '../hooks/useDocuments'
+import { useCurrentUser } from '../hooks/useAuth'
+import { useDeleteDocument, useDocuments, useReindexDocument, useUploadDocument } from '../hooks/useDocuments'
 import { getApiErrorMessage } from '../lib/errorMessage'
+import { Role } from '../types/auth'
 
 const PAGE_SIZE = 20
 
@@ -13,6 +15,9 @@ export function KnowledgeBasePage() {
   const documentsQuery = useDocuments({ limit: PAGE_SIZE, offset })
   const uploadDocument = useUploadDocument()
   const deleteDocument = useDeleteDocument()
+  const reindexDocument = useReindexDocument()
+  const currentUser = useCurrentUser()
+  const canReindex = currentUser.data?.role === Role.Admin
 
   function handleUpload(file: File) {
     uploadDocument.mutate(file, {
@@ -55,6 +60,14 @@ export function KnowledgeBasePage() {
               document={document}
               onDelete={(documentId) => deleteDocument.mutate(documentId)}
               deletePending={deleteDocument.isPending}
+              canReindex={canReindex}
+              onReindex={(documentId) => reindexDocument.mutate(documentId)}
+              reindexPending={reindexDocument.isPending && reindexDocument.variables === document.id}
+              reindexError={
+                reindexDocument.isError && reindexDocument.variables === document.id
+                  ? getApiErrorMessage(reindexDocument.error, 'Re-index failed. Please try again.')
+                  : null
+              }
             />
           ))}
         </div>

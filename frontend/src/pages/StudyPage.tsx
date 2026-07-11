@@ -1,17 +1,21 @@
 import { useState } from 'react'
+import { BookSelector } from '../features/study/BookSelector'
 import { CitationsList } from '../features/study/CitationsList'
 import { ConfidenceBadge } from '../features/study/ConfidenceBadge'
 import { QuestionForm } from '../features/study/QuestionForm'
 import { RelatedTopicsList } from '../features/study/RelatedTopicsList'
+import { SubjectSelector } from '../features/study/SubjectSelector'
 import { useStudyQuery } from '../hooks/useStudy'
 
 export function StudyPage() {
   const [askedQuestion, setAskedQuestion] = useState<string | null>(null)
+  const [selectedBookIds, setSelectedBookIds] = useState<string[]>([])
+  const [selectedSubjects, setSelectedSubjects] = useState<string[]>([])
   const studyQuery = useStudyQuery()
 
   function handleAsk(question: string) {
     setAskedQuestion(question)
-    studyQuery.mutate({ question })
+    studyQuery.mutate({ question, document_ids: selectedBookIds, subjects: selectedSubjects })
   }
 
   return (
@@ -21,6 +25,10 @@ export function StudyPage() {
         <p className="mt-1 text-sm text-gray-600">
           Ask a question about your textbook content and get a grounded answer with citations.
         </p>
+        <div className="mt-4 flex flex-wrap gap-4">
+          <BookSelector selectedIds={selectedBookIds} onChange={setSelectedBookIds} />
+          <SubjectSelector selectedSubjects={selectedSubjects} onChange={setSelectedSubjects} />
+        </div>
         <div className="mt-4">
           <QuestionForm onSubmit={handleAsk} isPending={studyQuery.isPending} />
         </div>

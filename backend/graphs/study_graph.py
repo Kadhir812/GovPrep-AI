@@ -23,10 +23,21 @@ def build_study_graph(study_pipeline: StudyAgentPipeline) -> CompiledStateGraph:
     to `study_pipeline.run()` and places the returned `StudyAgentResponse`
     on `state["response"]` unchanged - no formatting, no error handling
     beyond what the pipeline already raises (`EmbeddingError`/
-    `AnswerGenerationError` propagate unchanged, same as the route)."""
+    `AnswerGenerationError` propagate unchanged, same as the route).
+
+    `state["metadata"]["document_ids"]` and `state["metadata"]["subjects"]`
+    are the graph-side equivalents of `StudyQueryRequest.document_ids`/
+    `.subjects` on the plain `/study/query` route: optional explicit lists
+    scoping retrieval to the user's selected books/subjects. Absent/empty
+    means unscoped."""
 
     async def call_study_service(state: GraphState) -> dict:
-        response = await study_pipeline.run(state["query"])
+        request_metadata = state.get("metadata") or {}
+        raw_document_ids = request_metadata.get("document_ids") or []
+        document_ids = tuple(str(document_id) for document_id in raw_document_ids) or None
+        raw_subjects = request_metadata.get("subjects") or []
+        subjects = tuple(str(subject) for subject in raw_subjects) or None
+        response = await study_pipeline.run(state["query"], document_ids=document_ids, subjects=subjects)
         return {"response": response}
 
     graph = StateGraph(GraphState)

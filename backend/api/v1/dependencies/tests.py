@@ -22,8 +22,9 @@ from domain.interfaces.test_attempt_repository import ITestAttemptRepository
 from domain.interfaces.test_repository import ITestRepository
 from rag.citations.citation_generator import CitationGenerator
 from rag.embeddings.embedding_service_factory import build_embedding_service
+from rag.query_processing.query_expander import QueryExpander
 from rag.query_processing.query_processor import QueryProcessor
-from rag.retrieval.bm25_index import BM25Index
+from rag.retrieval.bm25_index_cache import get_cached_bm25_index
 from rag.retrieval.bm25_reranker import BM25Reranker
 from rag.retrieval.hybrid_retriever import HybridRetriever
 from rag.retrieval.vector_index import ChromaVectorIndex
@@ -74,14 +75,25 @@ def get_test_generator_service(
     vector_index = ChromaVectorIndex(
         persist_dir=settings.chroma_persist_dir, collection_name=settings.chroma_collection_name
     )
-    keyword_index = BM25Index(corpus=vector_index.get_all())
+    keyword_index = get_cached_bm25_index(vector_index, settings.chroma_persist_dir, settings.chroma_collection_name)
+
+    query_expander = (
+        QueryExpander() if settings.retrieval_query_expansion_enabled else QueryExpander(expansion_rules={})
+    )
 
     retrieval_service = RagRetrievalService(
         embedding_service=build_embedding_service(settings),
-        retriever=HybridRetriever(vector_index=vector_index, keyword_index=keyword_index),
+        retriever=HybridRetriever(
+            vector_index=vector_index,
+            keyword_index=keyword_index,
+            candidate_pool_size=settings.retrieval_candidate_pool_size,
+            rrf_k=settings.retrieval_rrf_k,
+        ),
         reranker=BM25Reranker(),
         citation_generator=CitationGenerator(),
         document_repository=document_repository,
+        query_expander=query_expander,
+        rerank_top_k=settings.retrieval_rerank_top_k,
     )
 
     service = TestGeneratorService(

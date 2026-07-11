@@ -34,6 +34,17 @@ export function useDeleteDocument() {
   })
 }
 
+export function useReindexDocument() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (documentId: string) => documentsService.reindex(documentId),
+    onSuccess: (_data, documentId) => {
+      queryClient.invalidateQueries({ queryKey: ['documents', 'list'] })
+      queryClient.invalidateQueries({ queryKey: ['documents', 'progress', documentId] })
+    },
+  })
+}
+
 /** Only polls documents that started out pending/processing, and stops once
  * the fetched status turns terminal - a document that was already
  * completed/failed when the list loaded never issues a progress request. */

@@ -1,6 +1,8 @@
 from dataclasses import dataclass, replace
 
 from domain.entities.chunk import Chunk
+from domain.entities.document import Document
+from domain.interfaces.embed_text_builder import IEmbedTextBuilder
 
 _HEADER_SEPARATOR = "-" * 50
 
@@ -79,3 +81,34 @@ def apply_contextual_embedding(chunks: list[Chunk], book: BookMetadata) -> list[
     """Return new Chunk instances with embed_text populated from the contextual
     header. chunk.text (the original textbook content) is never modified."""
     return [replace(chunk, embed_text=build_embed_text(chunk, book)) for chunk in chunks]
+
+
+class ContextualEmbedTextBuilder(IEmbedTextBuilder):
+    """Document-level variant of build_embed_text for the live ingestion
+    pipeline: the header is derived from the Document entity itself (title +
+    unit/section/heading path + page range) rather than a hand-supplied
+    BookMetadata, so it works for any uploaded document, not just one textbook.
+    Only embed_text changes — chunk.text stays the original content."""
+
+    def apply(self, document: Document, chunks: list[Chunk]) -> list[Chunk]:
+        # Titles come from the uploaded filename's stem, so turn separator
+        # underscores into spaces for the embedding model's benefit.
+        title = " ".join(document.title.replace("_", " ").split())
+        return [replace(chunk, embed_text=self._build(title, chunk)) for chunk in chunks]
+
+    @staticmethod
+    def _build(title: str, chunk: Chunk) -> str:
+        header_lines = [title]
+        if chunk.unit:
+            header_lines.append(_labeled("Unit", chunk.unit))
+        if chunk.section:
+            header_lines.append(_labeled("Section", chunk.section))
+        if chunk.heading and chunk.heading not in (chunk.unit, chunk.section):
+            header_lines.append(chunk.heading)
+        header_lines.append(_format_page_range(chunk.page_start, chunk.page_end))
+        # Table chunks arrive with their plain-text rendering pre-set as
+        # embed_text (see rag/chunking/table_chunk_builder.py) - that reads
+        # better to an embedding model than chunk.text's markdown grid, so
+        # it becomes the body; the header wrap is identical either way.
+        body = chunk.embed_text if chunk.content_type == "table" and chunk.embed_text != chunk.text else chunk.text
+        return "\n".join(header_lines) + f"\n{_HEADER_SEPARATOR}\n" + body
